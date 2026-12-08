@@ -1,0 +1,123 @@
+.validation-drawer-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  height: 100%;
+}
+
+.issue-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.issue-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.issue-group-title.error {
+  color: var(--status-error);
+}
+
+.issue-group-title.warning {
+  color: var(--status-warning);
+}
+
+.issue-card {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.issue-card.error {
+  background: var(--status-error-soft);
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.issue-card.warning {
+  background: var(--status-warning-soft);
+  border-color: var(--node-approval-border);
+  color: #92400e;
+}
+
+.issue-card.clickable {
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+
+.issue-card.clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+}
+
+.issue-card:disabled {
+  cursor: default;
+}
+
+.issue-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.issue-msg {
+  flex: 1;
+}
+
+.issue-jump {
+  flex-shrink: 0;
+  margin-top: 2px;
+  opacity: 0.7;
+}
+
+.validation-empty,
+.validation-all-clear {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 24px;
+  text-align: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.all-clear-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--status-success-soft);
+  color: var(--status-success);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.validation-empty h4,
+.validation-all-clear h4 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.validation-empty p,
+.validation-all-clear p {
+  font-size: 12.5px;
+  line-height: 1.5;
+  max-width: 240px;
+}

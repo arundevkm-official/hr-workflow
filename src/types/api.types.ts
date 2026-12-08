@@ -1,3 +1,10 @@
+import type {
+  WorkflowNode,
+  WorkflowEdge,
+  SimulationMode,
+  ApprovalDecisionOverride,
+} from './workflow.types';
+
 export interface AutomationAction {
   id: string;
   label: string;
@@ -13,6 +20,8 @@ export interface SimulationStep {
   status: 'pending' | 'executing' | 'completed' | 'failed';
   timestamp: string;
   details?: string;
+  resolvedPayload?: Record<string, string>;
+  branchTaken?: 'approved' | 'rejected';
   error?: string;
 }
 
@@ -26,9 +35,17 @@ export interface SimulationResult {
   summaryReport?: string;
 }
 
+export interface SimulationOptions {
+  mode?: SimulationMode;
+  requestAmount?: number;
+  context?: Record<string, string>;
+  approvalDecisions?: Record<string, ApprovalDecisionOverride>;
+}
+
 export interface SimulationRequest {
   workflow: {
-    nodes: any[];
-    edges: any[];
+    nodes: WorkflowNode[];
+    edges: WorkflowEdge[];
   };
+  options?: SimulationOptions;
 }

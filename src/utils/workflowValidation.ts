@@ -1,4 +1,7 @@
 import type { WorkflowNode, WorkflowEdge, ValidationError, WorkflowValidation } from '../types/workflow.types';
+import { mockAutomations } from '../api/mockData';
+
+const automationById = new Map(mockAutomations.map((a) => [a.id, a]));
 
 export function validateWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowValidation {
   const errors: ValidationError[] = [];
@@ -34,6 +37,18 @@ export function validateWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): 
     });
   }
 
+  // Check for self-loops
+  edges.forEach(edge => {
+    if (edge.source === edge.target) {
+      errors.push({
+        nodeId: edge.source,
+        edgeId: edge.id,
+        message: 'A node cannot connect directly to itself',
+        severity: 'error'
+      });
+    }
+  });
+
   // Check for disconnected nodes
   const connectedNodes = new Set<string>();
   edges.forEach(edge => {
@@ -51,7 +66,38 @@ export function validateWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): 
     }
   });
 
-  // Check for cycles (simplified detection)
+  // Check reachability from Start node for connected islands
+  if (startNodes.length === 1 && nodes.length > 1) {
+    const reachable = new Set<string>();
+    const queue = [startNodes[0].id];
+    const adj = new Map<string, string[]>();
+    edges.forEach(edge => {
+      const next = adj.get(edge.source) || [];
+      next.push(edge.target);
+      adj.set(edge.source, next);
+    });
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (reachable.has(current)) continue;
+      reachable.add(current);
+      (adj.get(current) || []).forEach(target => {
+        if (!reachable.has(target)) queue.push(target);
+      });
+    }
+
+    nodes.forEach(node => {
+      if (connectedNodes.has(node.id) && !reachable.has(node.id)) {
+        errors.push({
+          nodeId: node.id,
+          message: `Node "${node.data.label || 'Untitled'}" is unreachable from the Start node`,
+          severity: 'warning'
+        });
+      }
+    });
+  }
+
+  // Check for cycles
   if (hasCycle(nodes, edges)) {
     errors.push({
       message: 'Workflow contains circular dependencies',
@@ -75,9 +121,17 @@ function validateNode(node: WorkflowNode, edges: WorkflowEdge[]): ValidationErro
   const errors: ValidationError[] = [];
   const incomingEdges = edges.filter(e => e.target === node.id);
   const outgoingEdges = edges.filter(e => e.source === node.id);
+  const todayStr = new Date().toISOString().split('T')[0];
 
   switch (node.data.type) {
     case 'start':
+      if (!node.data.title || node.data.title.trim() === '') {
+        errors.push({
+          nodeId: node.id,
+          message: 'Start node must have a title',
+          severity: 'error'
+        });
+      }
       if (incomingEdges.length > 0) {
         errors.push({
           nodeId: node.id,
@@ -102,6 +156,13 @@ function validateNode(node: WorkflowNode, edges: WorkflowEdge[]): ValidationErro
           severity: 'error'
         });
       }
+      if (!node.data.endMessage || node.data.endMessage.trim() === '') {
+        errors.push({
+          nodeId: node.id,
+          message: 'End node should have a completion message',
+          severity: 'warning'
+        });
+      }
       break;
 
     case 'task':
@@ -110,6 +171,13 @@ function validateNode(node: WorkflowNode, edges: WorkflowEdge[]): ValidationErro
           nodeId: node.id,
           message: 'Task node must have a title',
           severity: 'error'
+        });
+      }
+      if (node.data.dueDate && node.data.dueDate < todayStr) {
+        errors.push({
+          nodeId: node.id,
+          message: `Task "${node.data.title || 'Untitled'}" due date (${node.data.dueDate}) is in the past`,
+          severity: 'warning'
         });
       }
       break;
@@ -122,7 +190,45 @@ function validateNode(node: WorkflowNode, edges: WorkflowEdge[]): ValidationErro
           severity: 'error'
         });
       }
+      if (!node.data.approverRole || node.data.approverRole.trim() === '') {
+        errors.push({
+          nodeId: node.id,
+          message: 'Approval node must select an approver role',
+          severity: 'error'
+        });
+      }
       break;
+
+    case 'automated': {
+      if (!node.data.title || node.data.title.trim() === '') {
+        errors.push({
+          nodeId: node.id,
+          message: 'Automation node must have a title',
+          severity: 'error'
+        });
+      }
+      if (!node.data.actionId || node.data.actionId.trim() === '') {
+        errors.push({
+          nodeId: node.id,
+          message: 'Automation node has no action selected',
+          severity: 'warning'
+        });
+      } else {
+        const schema = automationById.get(node.data.actionId);
+        if (schema) {
+          const params = node.data.parameters || {};
+          const missing = schema.params.filter((p) => !params[p] || params[p].trim() === '');
+          if (missing.length > 0) {
+            errors.push({
+              nodeId: node.id,
+              message: `Automation "${node.data.title || schema.label}" is missing parameter(s): ${missing.join(', ')}`,
+              severity: 'warning'
+            });
+          }
+        }
+      }
+      break;
+    }
   }
 
   return errors;
@@ -166,9 +272,28 @@ function hasCycle(nodes: WorkflowNode[], edges: WorkflowEdge[]): boolean {
   return false;
 }
 
-export function exportWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): string {
+export function getNodeValidationMap(
+  errors: ValidationError[]
+): Record<string, { errors: ValidationError[]; warnings: ValidationError[] }> {
+  const map: Record<string, { errors: ValidationError[]; warnings: ValidationError[] }> = {};
+  errors.forEach(err => {
+    if (!err.nodeId) return;
+    if (!map[err.nodeId]) {
+      map[err.nodeId] = { errors: [], warnings: [] };
+    }
+    if (err.severity === 'error') {
+      map[err.nodeId].errors.push(err);
+    } else {
+      map[err.nodeId].warnings.push(err);
+    }
+  });
+  return map;
+}
+
+export function exportWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[], name = 'HR Workflow'): string {
   const workflow = {
     version: '1.0',
+    name,
     createdAt: new Date().toISOString(),
     nodes,
     edges
@@ -176,9 +301,10 @@ export function exportWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): st
   return JSON.stringify(workflow, null, 2);
 }
 
-export function importWorkflow(json: string): { nodes: WorkflowNode[]; edges: WorkflowEdge[] } {
+export function importWorkflow(json: string): { name?: string; nodes: WorkflowNode[]; edges: WorkflowEdge[] } {
   const workflow = JSON.parse(json);
   return {
+    name: typeof workflow.name === 'string' ? workflow.name : undefined,
     nodes: workflow.nodes || [],
     edges: workflow.edges || []
   };

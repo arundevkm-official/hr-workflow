@@ -10,10 +10,10 @@ export const nodeTemplates: WorkflowNode[] = [
       label: 'Employee Onboarding',
       title: 'New Employee Onboarding',
       metadata: {
-        department: 'HR',
-        priority: 'High'
-      }
-    }
+        department: 'Engineering',
+        priority: 'High',
+      },
+    },
   },
   {
     id: 'template-background-check',
@@ -23,10 +23,10 @@ export const nodeTemplates: WorkflowNode[] = [
       type: 'task',
       label: 'Background Check',
       title: 'Complete Background Check',
-      description: 'Verify candidate employment history and credentials',
+      description: 'Verify candidate employment history, identity, and credentials.',
       assignee: 'HR Coordinator',
-      dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-    }
+      dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    },
   },
   {
     id: 'template-manager-approval',
@@ -37,8 +37,8 @@ export const nodeTemplates: WorkflowNode[] = [
       label: 'Manager Approval',
       title: 'Direct Manager Approval',
       approverRole: 'Manager',
-      autoApproveThreshold: 0
-    }
+      autoApproveThreshold: 0,
+    },
   },
   {
     id: 'template-send-offer-letter',
@@ -47,14 +47,15 @@ export const nodeTemplates: WorkflowNode[] = [
     data: {
       type: 'automated',
       label: 'Send Offer Letter',
-      title: 'Send Offer Letter Email',
-      actionId: 'email-send',
+      title: 'Send Offer Letter',
+      actionId: 'send_email',
       actionLabel: 'Send Email',
       parameters: {
-        template: 'offer_letter',
-        recipient: '{{candidate_email}}'
-      }
-    }
+        to: '{{candidate_email}}',
+        subject: 'Welcome to the team — Your Offer Letter',
+        body: 'Please review and sign your attached employment offer.',
+      },
+    },
   },
   {
     id: 'template-expense-approval',
@@ -65,25 +66,25 @@ export const nodeTemplates: WorkflowNode[] = [
       label: 'Expense Approval',
       title: 'Expense Report Approval',
       approverRole: 'Manager',
-      autoApproveThreshold: 500
-    }
+      autoApproveThreshold: 500,
+    },
   },
   {
-    id: 'template-create-jira-ticket',
+    id: 'template-create-it-ticket',
     type: 'custom',
     position: { x: 0, y: 0 },
     data: {
       type: 'automated',
-      label: 'Create JIRA Ticket',
-      title: 'Create IT Setup Ticket',
-      actionId: 'jira-create',
-      actionLabel: 'Create JIRA Ticket',
+      label: 'Create IT Ticket',
+      title: 'Provision Workstation & Accounts',
+      actionId: 'create_ticket',
+      actionLabel: 'Create IT Ticket',
       parameters: {
-        project: 'IT',
-        type: 'Task',
-        priority: 'High'
-      }
-    }
+        category: 'Onboarding Hardware',
+        priority: 'High',
+        description: 'Prepare laptop, SSO account, and security badge.',
+      },
+    },
   },
   {
     id: 'template-workflow-complete',
@@ -91,9 +92,9 @@ export const nodeTemplates: WorkflowNode[] = [
     position: { x: 0, y: 0 },
     data: {
       type: 'end',
-      label: 'Workflow Complete',
+      label: 'Process Complete',
       endMessage: 'Process Completed Successfully',
-      summaryFlag: true
-    }
-  }
+      summaryFlag: true,
+    },
+  },
 ];

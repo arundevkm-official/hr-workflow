@@ -1,606 +1,760 @@
-import { useCallback, useRef, useState, useEffect, useMemo } from "react";
+import { useCallback, useRef, useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import {
   ReactFlow,
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
-  addEdge,
-  Panel,
+  MarkerType,
+  ConnectionLineType,
   type Connection,
   type NodeTypes,
+  type EdgeTypes,
   type ReactFlowInstance,
-  ConnectionLineType,
-  applyNodeChanges,
-  applyEdgeChanges,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
-import CustomNode from "../nodes/CustomNode";
-import NodeSidebar from "../sidebar/NodeSidebar";
-import NodeEditPanel from "../panels/NodeEditPanel";
-import SimulationPanel from "../panels/SimulationPanel";
-import ExportModal from "../modals/ExportModal";
-import type { NodeType, WorkflowNode } from "../../types/workflow.types";
-import { useWorkflowState } from "../../hooks/useWorkflowState";
-import { validateWorkflow } from "../../utils/workflowValidation";
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import CustomNode from '../nodes/CustomNode';
+import WorkflowEdgeComponent from './WorkflowEdge';
+import StudioHeader from '../header/StudioHeader';
+import NodeSidebar from '../sidebar/NodeSidebar';
+import StudioDrawer, { type DrawerTab } from '../panels/StudioDrawer';
+import EmptyCanvasState from './EmptyCanvasState';
+import ToastContainer, { type ToastItem, type ToastType } from '../ui/ToastContainer';
+import type {
+  NodeType,
+  WorkflowNode,
+  WorkflowEdge,
+  NodeSimulationStatus,
+} from '../../types/workflow.types';
+import { useWorkflowState, getEdgeColorForNodeType } from '../../hooks/useWorkflowState';
 import {
-  FileJson,
-  AlertTriangle,
-  Play,
-  Trash2,
-  Upload,
-  Undo2,
-  Redo2,
-  LayoutGrid,
-} from "lucide-react";
-import { workflowTemplates } from "../../data/workflowTemplates";
-import { nodeTemplates } from "../../data/nodeTemplates";
-import "./WorkflowCanvas.css";
+  validateWorkflow,
+  getNodeValidationMap,
+  exportWorkflow as serializeWorkflow,
+} from '../../utils/workflowValidation';
+import { computeAutoLayoutPositions } from '../../utils/autoLayout';
+import { validateFileSize, validateWorkflowJSON } from '../../utils/security';
+import { workflowTemplates } from '../../data/workflowTemplates';
+import { nodeTemplates } from '../../data/nodeTemplates';
+import { WorkflowRuntimeProvider } from '../../context/WorkflowRuntimeContext';
+import './WorkflowCanvas.css';
+
+const ExportModal = lazy(() => import('../modals/ExportModal'));
+const ConfirmModal = lazy(() => import('../modals/ConfirmModal'));
+const CommandPaletteModal = lazy(() => import('../modals/CommandPaletteModal'));
 
 const nodeTypes: NodeTypes = {
   custom: CustomNode,
 };
 
-const getNodeColor = (type: string) => {
-  switch (type) {
-    case "start":
-      return "#10b981";
-    case "task":
-      return "#3b82f6";
-    case "approval":
-      return "#f59e0b";
-    case "automated":
-      return "#8b5cf6";
-    case "end":
-      return "#ef4444";
-    default:
-      return "#6b7280";
-  }
+const edgeTypes: EdgeTypes = {
+  custom: WorkflowEdgeComponent,
 };
+
+type PendingConfirm =
+  | { kind: 'clear' }
+  | { kind: 'load_template'; templateId: string; templateName: string };
 
 export default function WorkflowCanvas() {
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
   const [reactFlowInstance, setReactFlowInstance] =
-    useState<ReactFlowInstance | null>(null);
-  const [showSimulation, setShowSimulation] = useState(false);
-  const [showValidationDetails, setShowValidationDetails] = useState(false);
+    useState<ReactFlowInstance<WorkflowNode, WorkflowEdge> | null>(null);
+
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 820 : true
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('inspect');
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [clipboardNode, setClipboardNode] = useState<WorkflowNode | null>(null);
+
+  const [simStatusByNodeId, setSimStatusByNodeId] = useState<
+    Record<string, NodeSimulationStatus>
+  >({});
+  const [isSimulating, setIsSimulating] = useState(false);
 
   const {
+    activeWorkflowId,
+    savedWorkflows,
+    workflowName,
+    setWorkflowName,
     nodes,
     edges,
     selectedNode,
+    selectedEdge,
     setNodes,
-    setEdges,
     setSelectedNode,
+    setSelectedNodeId,
+    selectEdge,
+    onNodesChange,
+    onEdgesChange,
     addNode,
+    pasteNode,
+    duplicateNode,
     updateNodeData,
+    updateEdgeData,
     deleteNode,
+    deleteEdge,
+    addEdge,
+    spliceNodeOnEdge,
     clearWorkflow,
     undo,
     redo,
     canUndo,
     canRedo,
     importWorkflow,
-    saveToHistory,
     addNodeFromTemplate,
     loadWorkflowTemplate,
+    saveToHistory,
+    switchWorkflow,
+    createNewWorkflow,
+    duplicateCurrentWorkflow,
+    deleteSavedWorkflow,
   } = useWorkflowState();
+
+  const openDrawerResponsive = useCallback((tab: DrawerTab) => {
+    if (typeof window !== 'undefined' && window.innerWidth < 960) {
+      setSidebarOpen(false);
+    }
+    setDrawerTab(tab);
+    setDrawerOpen(true);
+  }, []);
+
+  const pushToast = useCallback((type: ToastType, title: string, message?: string) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, title, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const validation = useMemo(() => validateWorkflow(nodes, edges), [nodes, edges]);
+  const validationByNodeId = useMemo(
+    () => getNodeValidationMap(validation.errors),
+    [validation.errors]
+  );
+
+  const errorCount = validation.errors.filter((e) => e.severity === 'error').length;
+  const warningCount = validation.errors.filter((e) => e.severity === 'warning').length;
+
+  const getViewportCenterPosition = useCallback(
+    (offsetIndex = 0) => {
+      const bounds = reactFlowWrapper.current?.getBoundingClientRect();
+      if (bounds && reactFlowInstance) {
+        const center = reactFlowInstance.screenToFlowPosition({
+          x: bounds.left + bounds.width / 2,
+          y: bounds.top + bounds.height / 2,
+        });
+        const spread = (offsetIndex % 5) * 28 - 56;
+        return { x: Math.round(center.x - 132 + spread), y: Math.round(center.y - 50 + spread) };
+      }
+      return { x: 260 + offsetIndex * 32, y: 120 + offsetIndex * 40 };
+    },
+    [reactFlowInstance]
+  );
 
   const onConnect = useCallback(
     (connection: Connection) => {
-      // Get the source node to determine the color
-      const sourceNode = nodes.find((n) => n.id === connection.source);
-      const nodeColor = sourceNode?.data?.type
-        ? getNodeColor(sourceNode.data.type)
-        : "#3b82f6";
-
-      setEdges((eds) =>
-        addEdge(
-          {
-            ...connection,
-            type: "smoothstep",
-            animated: true,
-            style: { stroke: nodeColor, strokeWidth: 3 },
-          },
-          eds
-        )
-      );
+      if (connection.source === connection.target) {
+        pushToast('warning', 'Invalid connection', 'A node cannot connect directly to itself.');
+        return;
+      }
+      addEdge(connection);
     },
-    [setEdges, nodes]
+    [addEdge, pushToast]
   );
 
   const onNodeClick = useCallback(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (_: React.MouseEvent, node: any) => {
-      setSelectedNode(node as WorkflowNode);
+    (_: React.MouseEvent, node: WorkflowNode) => {
+      setSelectedNode(node);
+      openDrawerResponsive('inspect');
     },
-    [setSelectedNode]
+    [setSelectedNode, openDrawerResponsive]
+  );
+
+  const onEdgeClick = useCallback(
+    (_: React.MouseEvent, edge: WorkflowEdge) => {
+      selectEdge(edge.id);
+      openDrawerResponsive('inspect');
+    },
+    [selectEdge, openDrawerResponsive]
   );
 
   const onPaneClick = useCallback(() => {
     setSelectedNode(null);
-  }, [setSelectedNode]);
+    selectEdge(null);
+  }, [setSelectedNode, selectEdge]);
 
   const handleAddNode = useCallback(
     (type: NodeType) => {
-      const position = {
-        x: Math.random() * 400 + 100,
-        y: Math.random() * 400 + 100,
-      };
-      addNode(type, position);
+      const pos = getViewportCenterPosition(nodes.length);
+      addNode(type, pos);
+      openDrawerResponsive('inspect');
     },
-    [addNode]
+    [addNode, getViewportCenterPosition, nodes.length, openDrawerResponsive]
+  );
+
+  const handleAddTemplateNode = useCallback(
+    (template: WorkflowNode) => {
+      const pos = getViewportCenterPosition(nodes.length);
+      addNodeFromTemplate({ ...template, position: pos });
+      openDrawerResponsive('inspect');
+    },
+    [addNodeFromTemplate, getViewportCenterPosition, nodes.length, openDrawerResponsive]
+  );
+
+  const applyTemplateById = useCallback(
+    (templateId: string) => {
+      const template = workflowTemplates.find((w) => w.id === templateId);
+      if (!template) return;
+      loadWorkflowTemplate(template.nodes, template.edges, template.name);
+      setSimStatusByNodeId({});
+      setIsSimulating(false);
+      pushToast('success', `Loaded "${template.name}" blueprint`);
+      setTimeout(() => {
+        reactFlowInstance?.fitView({ padding: 0.2, duration: 400 });
+      }, 60);
+    },
+    [loadWorkflowTemplate, pushToast, reactFlowInstance]
+  );
+
+  const handleRequestLoadWorkflow = useCallback(
+    (templateId: string) => {
+      const template = workflowTemplates.find((w) => w.id === templateId);
+      if (!template) return;
+      if (nodes.length > 0) {
+        setPendingConfirm({
+          kind: 'load_template',
+          templateId: template.id,
+          templateName: template.name,
+        });
+      } else {
+        applyTemplateById(template.id);
+      }
+    },
+    [nodes.length, applyTemplateById]
   );
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
-
-      const type = event.dataTransfer.getData("application/reactflow");
-      if (!type) return;
-
-      const bounds = reactFlowWrapper.current?.getBoundingClientRect();
-      if (!bounds || !reactFlowInstance) return;
+      const type = event.dataTransfer.getData('application/reactflow');
+      if (!type || !reactFlowInstance) return;
 
       const position = reactFlowInstance.screenToFlowPosition({
-        x: event.clientX - bounds.left,
-        y: event.clientY - bounds.top,
+        x: event.clientX,
+        y: event.clientY,
       });
 
-      // Handle different drop types
-      if (type === "template") {
-        const templateId = event.dataTransfer.getData("templateId");
+      if (type === 'template') {
+        const templateId = event.dataTransfer.getData('templateId');
         const template = nodeTemplates.find((t) => t.id === templateId);
         if (template) {
-          const nodeWithPosition = { ...template, position };
-          addNodeFromTemplate(nodeWithPosition);
+          addNodeFromTemplate({ ...template, position });
+          openDrawerResponsive('inspect');
         }
-      } else if (type === "workflow") {
-        const workflowId = event.dataTransfer.getData("workflowId");
-        const workflow = workflowTemplates.find((w) => w.id === workflowId);
-        if (workflow) {
-          loadWorkflowTemplate(workflow.nodes, workflow.edges);
-          setTimeout(() => {
-            reactFlowInstance?.fitView({ padding: 0.2, duration: 400 });
-          }, 50);
-        }
+      } else if (type === 'workflow') {
+        const workflowId = event.dataTransfer.getData('workflowId');
+        handleRequestLoadWorkflow(workflowId);
       } else {
-        // Handle basic node types
         addNode(type as NodeType, position);
+        openDrawerResponsive('inspect');
       }
     },
-    [reactFlowInstance, addNode, addNodeFromTemplate, loadWorkflowTemplate]
+    [reactFlowInstance, addNodeFromTemplate, handleRequestLoadWorkflow, addNode, openDrawerResponsive]
   );
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
+    event.dataTransfer.dropEffect = 'move';
   }, []);
 
-  const handleExport = useCallback(() => {
-    setShowExportModal(true);
-  }, []);
-
-  const handleExportConfirm = useCallback((filename: string) => {
-    const workflow = {
-      version: "1.0",
-      createdAt: new Date().toISOString(),
-      nodes,
-      edges,
-    };
-    const dataStr = JSON.stringify(workflow, null, 2);
-    const dataUri =
-      "data:application/json;charset=utf-8," + encodeURIComponent(dataStr);
-
-    const linkElement = document.createElement("a");
-    linkElement.setAttribute("href", dataUri);
-    linkElement.setAttribute("download", filename);
-    linkElement.click();
-    
-    setShowExportModal(false);
-  }, [nodes, edges]);
+  const handleExportConfirm = useCallback(
+    (filename: string) => {
+      const dataStr = serializeWorkflow(nodes, edges, workflowName);
+      const blob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setShowExportModal(false);
+      pushToast('success', 'Workflow exported', `Saved as ${filename}`);
+    },
+    [nodes, edges, workflowName, pushToast]
+  );
 
   const handleImport = useCallback(() => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".json";
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
     input.onchange = (e: Event) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
 
       const reader = new FileReader();
       reader.onload = (event) => {
+        const result = event.target?.result;
+        if (typeof result !== 'string') {
+          pushToast('error', 'Import failed', 'Unable to read file contents.');
+          return;
+        }
+
+        if (!validateFileSize(result, 5)) {
+          pushToast('error', 'File too large', 'Maximum allowed workflow file size is 5 MB.');
+          return;
+        }
+
         try {
-          const result = event.target?.result as string;
-          
-          // Security: Limit file size to 5MB
-          if (result.length > 5 * 1024 * 1024) {
-            alert("File too large. Maximum size is 5MB.");
+          const parsed = JSON.parse(result);
+          if (!validateWorkflowJSON(parsed)) {
+            pushToast(
+              'error',
+              'Invalid workflow JSON',
+              'Ensure the file contains valid nodes (<= 1,000) and edges (<= 2,000).'
+            );
             return;
           }
-          
-          const data = JSON.parse(result);
-          
-          // Security: Validate expected structure
-          if (!data || typeof data !== 'object') {
-            alert("Invalid workflow file format");
-            return;
-          }
-          
-          if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
-            alert("Invalid workflow file format: missing nodes or edges");
-            return;
-          }
-          
-          // Security: Validate node count (prevent DoS)
-          if (data.nodes.length > 1000 || data.edges.length > 2000) {
-            alert("Workflow too large. Maximum 1000 nodes and 2000 edges.");
-            return;
-          }
-          
-          importWorkflow({ nodes: data.nodes, edges: data.edges });
+
+          importWorkflow({
+            name: typeof parsed.name === 'string' ? parsed.name : file.name.replace(/\.json$/i, ''),
+            nodes: parsed.nodes,
+            edges: parsed.edges,
+          });
+          setSimStatusByNodeId({});
+          setIsSimulating(false);
+          pushToast(
+            'success',
+            'Workflow imported',
+            `Loaded ${parsed.nodes.length} nodes and ${parsed.edges.length} connections.`
+          );
+          setTimeout(() => {
+            reactFlowInstance?.fitView({ padding: 0.2, duration: 400 });
+          }, 60);
         } catch {
-          alert("Failed to import workflow: Invalid JSON format");
+          pushToast('error', 'Invalid JSON format', 'Could not parse the selected file.');
         }
       };
       reader.readAsText(file);
     };
     input.click();
-  }, [importWorkflow]);
+  }, [importWorkflow, pushToast, reactFlowInstance]);
 
   const handleAutoLayout = useCallback(() => {
     if (nodes.length === 0) return;
 
-    const positioned = new Set<string>();
-    const levelMap = new Map<string, number>();
-
-    // Find start node(s)
-    const sourceNodes = nodes.filter(
-      (n) => !edges.some((e) => e.target === n.id)
-    );
-
-    if (sourceNodes.length === 0) return;
-
-    const startX = 500;
-    const startY = 80;
-    const verticalSpacing = 180;
-    const horizontalSpacing = 400;
-
-    // Build adjacency list for graph traversal
-    const adjacency = new Map<string, string[]>();
-    edges.forEach((edge) => {
-      if (!adjacency.has(edge.source)) {
-        adjacency.set(edge.source, []);
-      }
-      adjacency.get(edge.source)!.push(edge.target);
-    });
-
-    // BFS to assign levels
-    const queue: { id: string; level: number }[] = sourceNodes.map((n) => ({
-      id: n.id,
-      level: 0,
-    }));
-
-    sourceNodes.forEach((n) => {
-      positioned.add(n.id);
-      levelMap.set(n.id, 0);
-    });
-
-    while (queue.length > 0) {
-      const { id, level } = queue.shift()!;
-      const children = adjacency.get(id) || [];
-
-      children.forEach((childId) => {
-        if (!positioned.has(childId)) {
-          positioned.add(childId);
-          levelMap.set(childId, level + 1);
-          queue.push({ id: childId, level: level + 1 });
-        } else {
-          // Update level if this path is longer
-          const currentLevel = levelMap.get(childId) || 0;
-          if (level + 1 > currentLevel) {
-            levelMap.set(childId, level + 1);
-          }
-        }
-      });
-    }
-
-    // Group nodes by level
-    const levelGroups = new Map<number, string[]>();
-    nodes.forEach((node) => {
-      const level = levelMap.get(node.id) ?? 0;
-      if (!levelGroups.has(level)) {
-        levelGroups.set(level, []);
-      }
-      levelGroups.get(level)!.push(node.id);
-    });
-
-    // Create new nodes array with updated positions
-    const layoutNodes = nodes.map((node) => {
-      const level = levelMap.get(node.id) ?? 0;
-      const nodesInLevel = levelGroups.get(level) || [];
-      const nodeCount = nodesInLevel.length;
-      const indexInLevel = nodesInLevel.indexOf(node.id);
-
-      let x: number;
-      const y = startY + level * verticalSpacing;
-
-      if (nodeCount === 1) {
-        x = startX;
-      } else {
-        const totalWidth = (nodeCount - 1) * horizontalSpacing;
-        const levelStartX = startX - totalWidth / 2;
-        x = levelStartX + indexInLevel * horizontalSpacing;
-      }
-
-      return {
-        ...node,
-        position: { x, y },
-      };
-    });
-
-    // Animate with requestAnimationFrame for smooth edge transitions
+    const endPositions = computeAutoLayoutPositions(nodes, edges);
+    const startPositions = new Map(nodes.map((n) => [n.id, { ...n.position }]));
     const startTime = performance.now();
-    const duration = 600;
-    const startPositions = new Map(nodes.map(n => [n.id, { ...n.position }]));
-    const endPositions = new Map(layoutNodes.map(n => [n.id, { ...n.position }]));
-    
-    const animate = (currentTime: number) => {
-      const elapsed = currentTime - startTime;
-      const progress = Math.min(elapsed / duration, 1);
-      
-      // Cubic bezier easing (0.4, 0, 0.2, 1)
-      const easeProgress = progress < 0.5
-        ? 4 * progress * progress * progress
-        : 1 - Math.pow(-2 * progress + 2, 3) / 2;
-      
-      const animatedNodes = nodes.map(node => {
-        const start = startPositions.get(node.id);
-        const end = endPositions.get(node.id);
-        if (!start || !end) return node;
-        
-        return {
-          ...node,
-          position: {
-            x: start.x + (end.x - start.x) * easeProgress,
-            y: start.y + (end.y - start.y) * easeProgress,
-          },
-        };
-      });
-      
-      setNodes(animatedNodes);
-      
+    const duration = 420;
+
+    const animate = (now: number) => {
+      const progress = Math.min((now - startTime) / duration, 1);
+      const eased =
+        progress < 0.5
+          ? 4 * progress * progress * progress
+          : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+
+      setNodes((currentNodes) =>
+        currentNodes.map((n) => {
+          const from = startPositions.get(n.id);
+          const to = endPositions.get(n.id);
+          if (!from || !to) return n;
+          return {
+            ...n,
+            position: {
+              x: from.x + (to.x - from.x) * eased,
+              y: from.y + (to.y - from.y) * eased,
+            },
+          };
+        })
+      );
+
       if (progress < 1) {
         requestAnimationFrame(animate);
       } else {
-        setNodes(layoutNodes);
         saveToHistory();
+        reactFlowInstance?.fitView({ padding: 0.2, duration: 300 });
       }
     };
-    
+
     requestAnimationFrame(animate);
-    
-    // Center the view on the workflow
-    setTimeout(() => {
-      reactFlowInstance?.fitView({ padding: 0.2, duration: 400 });
-    }, 50);
   }, [nodes, edges, setNodes, saveToHistory, reactFlowInstance]);
 
-  const handleLoadWorkflow = useCallback(
-    (templateId: string) => {
-      const template = workflowTemplates.find((t) => t.id === templateId);
-      if (template) {
-        loadWorkflowTemplate(template.nodes, template.edges);
+  const handleFocusNode = useCallback(
+    (nodeId: string) => {
+      setSelectedNodeId(nodeId);
+      const targetNode = nodes.find((n) => n.id === nodeId);
+      if (targetNode && reactFlowInstance) {
+        reactFlowInstance.fitView({
+          nodes: [targetNode],
+          duration: 350,
+          maxZoom: 1.15,
+          padding: 0.45,
+        });
       }
     },
-    [loadWorkflowTemplate]
+    [nodes, reactFlowInstance, setSelectedNodeId]
   );
-
-  const validation = useMemo(() => validateWorkflow(nodes, edges), [nodes, edges]);
-  const errorCount = validation.errors.filter(
-    (e) => e.severity === "error"
-  ).length;
-  const warningCount = validation.errors.filter(
-    (e) => e.severity === "warning"
-  ).length;
 
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyboard = (event: KeyboardEvent) => {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        event.key === "z" &&
-        !event.shiftKey
-      ) {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+
+      if (event.key === 'Escape') {
+        if (showCommandPalette) {
+          setShowCommandPalette(false);
+        } else if (showExportModal) {
+          setShowExportModal(false);
+        } else if (pendingConfirm) {
+          setPendingConfirm(null);
+        } else if (drawerOpen) {
+          setDrawerOpen(false);
+          setSelectedNode(null);
+          selectEdge(null);
+        }
+        return;
+      }
+
+      const mod = event.ctrlKey || event.metaKey;
+      const keyLower = event.key.toLowerCase();
+
+      if (mod && keyLower === 'k') {
+        event.preventDefault();
+        setShowCommandPalette((o) => !o);
+        return;
+      }
+
+      if (mod && keyLower === 's') {
+        event.preventDefault();
+        if (nodes.length > 0) setShowExportModal(true);
+        return;
+      }
+
+      if (isEditable) return;
+
+      if (mod && keyLower === 'z' && !event.shiftKey) {
         event.preventDefault();
         undo();
-      } else if (
-        (event.ctrlKey || event.metaKey) &&
-        (event.key === "y" || (event.key === "z" && event.shiftKey))
-      ) {
+      } else if (mod && (keyLower === 'y' || (keyLower === 'z' && event.shiftKey))) {
         event.preventDefault();
         redo();
+      } else if (mod && keyLower === 'd' && selectedNode) {
+        event.preventDefault();
+        duplicateNode(selectedNode.id);
+        pushToast('info', 'Node duplicated');
+      } else if (mod && keyLower === 'c' && selectedNode) {
+        setClipboardNode(selectedNode);
+        pushToast('info', `Copied "${selectedNode.data.label}"`);
+      } else if (mod && keyLower === 'v' && clipboardNode) {
+        event.preventDefault();
+        pasteNode(clipboardNode);
       }
     };
 
-    window.addEventListener("keydown", handleKeyboard);
-    return () => window.removeEventListener("keydown", handleKeyboard);
-  }, [undo, redo]);
+    window.addEventListener('keydown', handleKeyboard);
+    return () => window.removeEventListener('keydown', handleKeyboard);
+  }, [
+    undo,
+    redo,
+    showCommandPalette,
+    showExportModal,
+    pendingConfirm,
+    drawerOpen,
+    setSelectedNode,
+    selectEdge,
+    nodes.length,
+    selectedNode,
+    duplicateNode,
+    clipboardNode,
+    pasteNode,
+    pushToast,
+  ]);
+
+  const runtimeValue = useMemo(
+    () => ({
+      validationByNodeId,
+      simulationStatusByNodeId: simStatusByNodeId,
+      isSimulating,
+      onSelectNode: (id: string) => {
+        setSelectedNodeId(id);
+        openDrawerResponsive('inspect');
+      },
+      onDuplicateNode: duplicateNode,
+      onDeleteNode: deleteNode,
+      onDeleteEdge: deleteEdge,
+      onSpliceNodeOnEdge: (edgeId: string, nodeType: NodeType) => {
+        const inserted = spliceNodeOnEdge(edgeId, nodeType);
+        if (inserted) {
+          openDrawerResponsive('inspect');
+          pushToast('success', `Inserted ${nodeType} step`);
+        }
+      },
+    }),
+    [
+      validationByNodeId,
+      simStatusByNodeId,
+      isSimulating,
+      setSelectedNodeId,
+      openDrawerResponsive,
+      duplicateNode,
+      deleteNode,
+      deleteEdge,
+      spliceNodeOnEdge,
+      pushToast,
+    ]
+  );
+
+  const exportJsonPreview = useMemo(
+    () => serializeWorkflow(nodes, edges, workflowName),
+    [nodes, edges, workflowName]
+  );
 
   return (
-    <div className="workflow-designer">
-      <NodeSidebar
-        onAddNode={handleAddNode}
-        onAddTemplate={addNodeFromTemplate}
-        onLoadWorkflow={handleLoadWorkflow}
+    <div className="studio-shell">
+      <StudioHeader
+        activeWorkflowId={activeWorkflowId}
+        savedWorkflows={savedWorkflows}
+        workflowName={workflowName}
+        onRenameWorkflow={setWorkflowName}
+        onSwitchWorkflow={(id) => {
+          switchWorkflow(id);
+          setSimStatusByNodeId({});
+          setIsSimulating(false);
+          setTimeout(() => reactFlowInstance?.fitView({ padding: 0.2, duration: 300 }), 60);
+        }}
+        onNewWorkflow={() => {
+          createNewWorkflow();
+          setSimStatusByNodeId({});
+          setIsSimulating(false);
+          pushToast('info', 'Created new blank workflow');
+        }}
+        onDuplicateWorkflow={() => {
+          duplicateCurrentWorkflow();
+          pushToast('success', 'Duplicated workflow draft');
+        }}
+        onDeleteSavedWorkflow={(id) => {
+          if (deleteSavedWorkflow(id)) {
+            pushToast('info', 'Deleted workflow draft');
+          }
+        }}
+        nodeCount={nodes.length}
+        edgeCount={edges.length}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={undo}
+        onRedo={redo}
+        onAutoLayout={handleAutoLayout}
+        onFitView={() => reactFlowInstance?.fitView({ padding: 0.2, duration: 350 })}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onImport={handleImport}
+        onExport={() => setShowExportModal(true)}
+        onClear={() => setPendingConfirm({ kind: 'clear' })}
+        onToggleSimulation={() => {
+          if (drawerOpen && drawerTab === 'simulate') {
+            setDrawerOpen(false);
+          } else {
+            openDrawerResponsive('simulate');
+          }
+        }}
+        simulationOpen={drawerOpen && drawerTab === 'simulate'}
+        errorCount={errorCount}
+        warningCount={warningCount}
+        onOpenIssues={() => openDrawerResponsive('issues')}
       />
 
-      <div className="workflow-canvas" ref={reactFlowWrapper}>
-        <ReactFlow
+      <div className="studio-workspace">
+        <NodeSidebar
+          isOpen={sidebarOpen}
+          onAddNode={handleAddNode}
+          onAddTemplate={handleAddTemplateNode}
+          onLoadWorkflow={handleRequestLoadWorkflow}
+        />
+
+        <main className="workflow-canvas" ref={reactFlowWrapper}>
+          <WorkflowRuntimeProvider value={runtimeValue}>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeDragStop={() => saveToHistory()}
+              onConnect={onConnect}
+              onNodeClick={onNodeClick}
+              onEdgeClick={onEdgeClick}
+              onPaneClick={onPaneClick}
+              onInit={setReactFlowInstance}
+              onDrop={onDrop}
+              onDragOver={onDragOver}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              fitView
+              proOptions={{ hideAttribution: true }}
+              connectionLineStyle={{
+                stroke: '#2563eb',
+                strokeWidth: 2.5,
+                strokeDasharray: '5,5',
+              }}
+              connectionLineType={ConnectionLineType.SmoothStep}
+              defaultEdgeOptions={{
+                type: 'custom',
+                animated: true,
+                markerEnd: {
+                  type: MarkerType.ArrowClosed,
+                  width: 15,
+                  height: 15,
+                  color: '#64748b',
+                },
+                style: {
+                  stroke: '#64748b',
+                  strokeWidth: 2.5,
+                },
+              }}
+              deleteKeyCode={['Backspace', 'Delete']}
+              multiSelectionKeyCode="Shift"
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={20}
+                size={1.25}
+                color="#cbd5e1"
+              />
+              <Controls showInteractive={false} />
+              {nodes.length > 0 && (
+                <MiniMap
+                  position="bottom-right"
+                  pannable
+                  zoomable
+                  nodeColor={(node) => getEdgeColorForNodeType((node as WorkflowNode).data?.type)}
+                />
+              )}
+            </ReactFlow>
+          </WorkflowRuntimeProvider>
+
+          {nodes.length === 0 && (
+            <EmptyCanvasState
+              onStartFromScratch={() => handleAddNode('start')}
+              onLoadTemplate={applyTemplateById}
+              onImport={handleImport}
+            />
+          )}
+        </main>
+
+        <StudioDrawer
+          isOpen={drawerOpen}
+          activeTab={drawerTab}
+          onTabChange={setDrawerTab}
+          onClose={() => {
+            setDrawerOpen(false);
+            setSelectedNode(null);
+            selectEdge(null);
+            setSimStatusByNodeId({});
+            setIsSimulating(false);
+          }}
+          selectedNode={selectedNode}
+          selectedEdge={selectedEdge}
           nodes={nodes}
           edges={edges}
-          onNodesChange={(changes) => {
-            setNodes((nds) => applyNodeChanges(changes, nds) as typeof nds);
+          validationErrors={validation.errors}
+          onUpdateNode={updateNodeData}
+          onUpdateEdge={updateEdgeData}
+          onCommitHistory={saveToHistory}
+          onDuplicateNode={duplicateNode}
+          onDeleteNode={deleteNode}
+          onDeleteEdge={deleteEdge}
+          onSimulationStateChange={(map, running) => {
+            setSimStatusByNodeId(map);
+            setIsSimulating(running);
           }}
-          onEdgesChange={(changes) => {
-            setEdges((eds) => applyEdgeChanges(changes, eds) as typeof eds);
+          onFocusNode={(id) => {
+            handleFocusNode(id);
+            openDrawerResponsive('inspect');
           }}
-          onConnect={onConnect}
-          onNodeClick={onNodeClick}
-          onPaneClick={onPaneClick}
-          onInit={setReactFlowInstance}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
-          nodeTypes={nodeTypes}
-          fitView
-          attributionPosition="bottom-left"
-          connectionLineStyle={{
-            stroke: "#3b82f6",
-            strokeWidth: 3,
-            strokeDasharray: "5,5",
-          }}
-          connectionLineType={ConnectionLineType.SmoothStep}
-          defaultEdgeOptions={{
-            type: "smoothstep",
-            animated: true,
-            style: {
-              stroke: "#3b82f6",
-              strokeWidth: 3,
-            },
-          }}
-          deleteKeyCode="Delete"
-          multiSelectionKeyCode="Shift"
-        >
-          <Background />
-          <Controls />
-          <MiniMap position="bottom-right" pannable zoomable />
+        />
+      </div>
 
-          <Panel position="top-left" className="toolbar">
-            <button
-              onClick={() => setShowSimulation(!showSimulation)}
-              className="toolbar-btn primary"
-            >
-              <Play size={16} />
-              Test Workflow
-            </button>
-            <button onClick={handleImport} className="toolbar-btn">
-              <Upload size={16} />
-              Import
-            </button>
-            <button
-              onClick={handleExport}
-              className="toolbar-btn"
-              disabled={nodes.length === 0}
-            >
-              <FileJson size={16} />
-              Export
-            </button>
-            <button
-              onClick={undo}
-              className="toolbar-btn"
-              disabled={!canUndo}
-              title="Undo (Ctrl+Z)"
-            >
-              <Undo2 size={16} />
-            </button>
-            <button
-              onClick={redo}
-              className="toolbar-btn"
-              disabled={!canRedo}
-              title="Redo (Ctrl+Y)"
-            >
-              <Redo2 size={16} />
-            </button>
-            <button
-              onClick={handleAutoLayout}
-              className="toolbar-btn"
-              disabled={nodes.length === 0}
-              title="Auto Layout"
-            >
-              <LayoutGrid size={16} />
-            </button>
-            <button
-              onClick={clearWorkflow}
-              className="toolbar-btn danger"
-              disabled={nodes.length === 0}
-            >
-              <Trash2 size={16} />
-              Clear
-            </button>
-          </Panel>
-
-          {!validation.isValid && (
-            <Panel position="top-right" className="validation-panel">
-              <div
-                className="validation-errors"
-                onClick={() => setShowValidationDetails(!showValidationDetails)}
-                style={{ cursor: "pointer" }}
-              >
-                <AlertTriangle size={16} />
-                <div>
-                  {errorCount > 0 && (
-                    <div className="error-badge">
-                      {errorCount} Error{errorCount !== 1 ? "s" : ""}
-                    </div>
-                  )}
-                  {warningCount > 0 && (
-                    <div className="warning-badge">
-                      {warningCount} Warning{warningCount !== 1 ? "s" : ""}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {showValidationDetails && (
-                <div className="validation-details">
-                  {validation.errors.map((error, index) => (
-                    <div
-                      key={index}
-                      className={`validation-message ${error.severity}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (error.nodeId) {
-                          const node = nodes.find((n) => n.id === error.nodeId);
-                          if (node) setSelectedNode(node);
-                        }
-                      }}
-                    >
-                      <span className="validation-icon">
-                        {error.severity === "error" ? "✕" : "⚠"}
-                      </span>
-                      <span className="validation-text">{error.message}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Panel>
-          )}
-        </ReactFlow>
-
-        {selectedNode && (
-          <NodeEditPanel
-            node={selectedNode}
-            onUpdate={updateNodeData}
-            onClose={() => setSelectedNode(null)}
-            onDelete={deleteNode}
-          />
-        )}
-
-        {showSimulation && (
-          <SimulationPanel
-            nodes={nodes}
-            edges={edges}
-            onClose={() => setShowSimulation(false)}
-          />
-        )}
-
+      <Suspense fallback={null}>
         {showExportModal && (
           <ExportModal
+            defaultName={workflowName}
+            nodeCount={nodes.length}
+            edgeCount={edges.length}
+            jsonPreview={exportJsonPreview}
             onConfirm={handleExportConfirm}
             onCancel={() => setShowExportModal(false)}
           />
         )}
-      </div>
+
+        {pendingConfirm?.kind === 'clear' && (
+          <ConfirmModal
+            title="Clear workflow canvas?"
+            description={`This removes all ${nodes.length} nodes and ${edges.length} connections from "${workflowName}". You can still undo with Ctrl/Cmd + Z.`}
+            confirmLabel="Clear Canvas"
+            variant="danger"
+            onConfirm={() => {
+              clearWorkflow();
+              setSimStatusByNodeId({});
+              setIsSimulating(false);
+              setPendingConfirm(null);
+              pushToast('info', 'Canvas cleared', 'Press Ctrl/Cmd + Z to undo if needed.');
+            }}
+            onCancel={() => setPendingConfirm(null)}
+          />
+        )}
+
+        {pendingConfirm?.kind === 'load_template' && (
+          <ConfirmModal
+            title={`Load "${pendingConfirm.templateName}"?`}
+            description="Loading a blueprint replaces the nodes currently on your canvas. You can undo afterward with Ctrl/Cmd + Z."
+            confirmLabel="Load Blueprint"
+            onConfirm={() => {
+              const id = pendingConfirm.templateId;
+              setPendingConfirm(null);
+              applyTemplateById(id);
+            }}
+            onCancel={() => setPendingConfirm(null)}
+          />
+        )}
+
+        {showCommandPalette && (
+          <CommandPaletteModal
+            nodes={nodes}
+            canUndo={canUndo}
+            canRedo={canRedo}
+            onAddNode={handleAddNode}
+            onFocusNode={(id) => {
+              handleFocusNode(id);
+              openDrawerResponsive('inspect');
+            }}
+            onLoadTemplate={handleRequestLoadWorkflow}
+            onAutoLayout={handleAutoLayout}
+            onFitView={() => reactFlowInstance?.fitView({ padding: 0.2, duration: 350 })}
+            onRunSimulation={() => openDrawerResponsive('simulate')}
+            onExport={() => setShowExportModal(true)}
+            onUndo={undo}
+            onRedo={redo}
+            onClose={() => setShowCommandPalette(false)}
+          />
+        )}
+      </Suspense>
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

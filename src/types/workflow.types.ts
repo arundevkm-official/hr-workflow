@@ -2,6 +2,13 @@ import type { Node, Edge } from '@xyflow/react';
 
 export type NodeType = 'start' | 'task' | 'approval' | 'automated' | 'end';
 
+export type EdgeCondition = 'always' | 'approved' | 'rejected';
+
+export interface WorkflowEdgeData extends Record<string, unknown> {
+  condition?: EdgeCondition;
+  label?: string;
+}
+
 export interface BaseNodeData extends Record<string, unknown> {
   label: string;
   type: NodeType;
@@ -27,6 +34,7 @@ export interface ApprovalNodeData extends BaseNodeData {
   title: string;
   approverRole: string;
   autoApproveThreshold?: number;
+  slaHours?: number;
 }
 
 export interface AutomatedNodeData extends BaseNodeData {
@@ -51,7 +59,7 @@ export type WorkflowNodeData =
   | EndNodeData;
 
 export type WorkflowNode = Node<WorkflowNodeData>;
-export type WorkflowEdge = Edge;
+export type WorkflowEdge = Edge<WorkflowEdgeData>;
 
 export interface Workflow {
   id: string;
@@ -62,12 +70,26 @@ export interface Workflow {
   updatedAt?: string;
 }
 
+export interface SavedWorkflowMeta {
+  id: string;
+  name: string;
+  nodeCount: number;
+  edgeCount: number;
+  updatedAt: string;
+}
+
 export interface ValidationError {
   nodeId?: string;
   edgeId?: string;
   message: string;
   severity: 'error' | 'warning';
 }
+
+export type NodeSimulationStatus = 'idle' | 'pending' | 'executing' | 'completed' | 'failed';
+
+export type SimulationMode = 'happy_path' | 'approval_timeout' | 'realistic';
+
+export type ApprovalDecisionOverride = 'auto' | 'approved' | 'rejected' | 'timeout';
 
 export interface WorkflowValidation {
   isValid: boolean;
